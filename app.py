@@ -12,7 +12,9 @@ from PIL import Image, ImageDraw
 from models import SkewRegressor, UNet
 from preprocessing import (
     extract_textline_boxes,
+    extract_textline_instances,
     gaussian_local_threshold,
+    sauvola_local_threshold,
     predict_binarization,
     predict_skew,
     predict_textline,
@@ -110,6 +112,16 @@ st.subheader("Input document")
 st.image(original, caption="Original uploaded document", use_container_width=True)
 st.caption(f"Image dimensions: {original.width} × {original.height} pixels")
 
+bin_threshold = st.sidebar.slider(
+    "CNN binarization threshold",
+    min_value=0.30, max_value=0.70, value=0.50, step=0.05,
+    help="Experimental threshold control. Compare outputs; no held-out ground-truth tuning is implied."
+)
+blend_mode = st.sidebar.selectbox(
+    "Tile probability blending",
+    options=["hann", "uniform"],
+    format_func=lambda value: "Hann (raised-cosine)" if value == "hann" else "Uniform average",
+)
 if st.button("Process document", type="primary", use_container_width=True):
     start_time = time.perf_counter()
 
@@ -118,15 +130,20 @@ if st.button("Process document", type="primary", use_container_width=True):
             original, skew_model, DEVICE
         )
         cnn_binarized = predict_binarization(
-            corrected, bin_model, DEVICE
+            corrected, bin_model, DEVICE,
+            threshold=bin_threshold, blend_mode=blend_mode
         )
         classical_binarized = gaussian_local_threshold(
             corrected, radius=15, offset=15
+        )
+        sauvola_binarized = sauvola_local_threshold(
+            corrected, window_size=31, k=0.20
         )
         textline_mask = predict_textline(
             corrected, text_model, DEVICE
         )
         textline_boxes = extract_textline_boxes(textline_mask)
+        textline_instances, retained_components = extract_textline_instances(textline_mask)
 
     elapsed = time.perf_counter() - start_time
 
@@ -134,8 +151,13 @@ if st.button("Process document", type="primary", use_container_width=True):
         "corrected": corrected,
         "cnn_binarized": cnn_binarized,
         "classical_binarized": classical_binarized,
+        "sauvola_binarized": sauvola_binarized,
         "textline_mask": textline_mask,
         "textline_boxes": textline_boxes,
+        "textline_instances": textline_instances,
+        "retained_components": retained_components,
+        "bin_threshold": bin_threshold,
+        "blend_mode": blend_mode,
         "predicted_angle": predicted_angle,
         "elapsed": elapsed,
     }
@@ -147,8 +169,10 @@ if results is not None:
     corrected = results["corrected"]
     cnn_binarized = results["cnn_binarized"]
     classical_binarized = results["classical_binarized"]
+    sauvola_binarized = results["sauvola_binarized"]
     textline_mask = results["textline_mask"]
     textline_boxes = results["textline_boxes"]
+    textline_instances = results["textline_instances"]
 
     st.success(
         f"Processing completed in {results['elapsed']:.2f} seconds."
@@ -189,6 +213,10 @@ if results is not None:
             "The classical result is a Gaussian local-threshold reference, "
             "not a CNN prediction."
         )
+        st.caption(
+            f"Tile threshold: {results['bin_threshold']:.2f} | "
+            f"Probability blending: {results['blend_mode']}"
+        )
         left, right = st.columns(2)
         with left:
             st.image(
@@ -216,6 +244,17 @@ if results is not None:
                 mime="image/png",
                 key="download_classical_bin",
             )
+        st.image(
+            sauvola_binarized,
+            caption="Classical Sauvola-style local-threshold comparison",
+            use_container_width=True,
+        )
+        st.download_button(
+            "Download Sauvola comparison",
+            data=pil_to_png_bytes(sauvola_binarized),
+            file_name="sauvola_binarized.png",
+            mime="image/png",
+        )
 
     with tab_text:
         st.subheader("CNN text-line segmentation")
@@ -240,7 +279,9 @@ if results is not None:
                 width=max(2, corrected.width // 500),
             )
 
-        st.metric("Approximate text lines detected", len(textline_boxes))
+        metric_a, metric_b = st.columns(2)
+        metric_a.metric("Row-projection boxes", len(textline_boxes))
+        metric_b.metric("CC + vertical-cluster boxes", len(textline_instances))
         left, right = st.columns(2)
         with left:
             st.image(
@@ -259,17 +300,32 @@ if results is not None:
                 caption="Approximate text-line bounding boxes",
                 use_container_width=True,
             )
+        cc_overlay = corrected.convert("RGB")
+        cc_draw = ImageDraw.Draw(cc_overlay)
+        for x_min, y_min, x_max, y_max in textline_instances:
+            cc_draw.rectangle(
+                (x_min, y_min, max(x_min, x_max - 1), max(y_min, y_max - 1)),
+                outline=(0, 120, 255),
+                width=max(2, corrected.width // 500),
+            )
+        st.image(
+            cc_overlay,
+            caption="Experimental connected-component + vertical-clustering boxes",
+            use_container_width=True,
+        )
         boxes_json = json.dumps(
-            [
-                {
-                    "line_number": index + 1,
-                    "x_min": box[0],
-                    "y_min": box[1],
-                    "x_max": box[2],
-                    "y_max": box[3],
-                }
-                for index, box in enumerate(textline_boxes)
-            ],
+            {
+                "row_projection_boxes": [
+                    {"line_number": i + 1, "box": box}
+                    for i, box in enumerate(textline_boxes)
+                ],
+                "connected_component_cluster_boxes": [
+                    {"line_number": i + 1, "box": box}
+                    for i, box in enumerate(textline_instances)
+                ],
+                "retained_connected_components": results["retained_components"],
+                "warning": "Candidate regions only; held-out text-line ground truth is unavailable."
+            },
             indent=2,
         )
         st.download_button(
@@ -295,6 +351,10 @@ if results is not None:
             pil_to_png_bytes(classical_binarized),
         )
         zip_file.writestr(
+            "sauvola_binarized_comparison.png",
+            pil_to_png_bytes(sauvola_binarized),
+        )
+        zip_file.writestr(
             "textline_segmentation_experimental.png",
             pil_to_png_bytes(textline_mask),
         )
@@ -305,6 +365,10 @@ if results is not None:
         zip_file.writestr(
             "textline_boxes_visualization.png",
             pil_to_png_bytes(box_overlay),
+        )
+        zip_file.writestr(
+            "textline_cc_cluster_visualization.png",
+            pil_to_png_bytes(cc_overlay),
         )
 
     st.download_button(
