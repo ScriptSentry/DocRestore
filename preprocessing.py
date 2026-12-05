@@ -9,8 +9,48 @@ def prepare_grayscale(image):
     return image.convert("L")
 
 
+def _estimate_projection_correction(image, max_angle=10.0, step=0.1):
+    """
+    Estimate deskew angle from horizontal text/line projections.
+    Returns (angle, confidence), where confidence compares the best
+    projection score with the score at zero rotation.
+    """
+    gray = prepare_grayscale(image).copy()
+    gray.thumbnail((600, 800), Image.Resampling.LANCZOS)
+
+    width, height = gray.size
+    left, right = int(0.04 * width), int(0.96 * width)
+    top, bottom = int(0.05 * height), int(0.95 * height)
+
+    angles = np.arange(-max_angle, max_angle + step / 2, step)
+    scores = []
+
+    for candidate in angles:
+        rotated = gray.rotate(
+            float(candidate),
+            resample=Image.Resampling.BILINEAR,
+            expand=False,
+            fillcolor=255
+        )
+        pixels = np.asarray(rotated, dtype=np.uint8)[top:bottom, left:right]
+        ink = (pixels < 160).astype(np.float32)
+        row_projection = ink.sum(axis=1)
+        scores.append(float(np.var(row_projection)))
+
+    scores = np.asarray(scores, dtype=np.float32)
+    best_index = int(np.argmax(scores))
+    zero_index = int(np.argmin(np.abs(angles)))
+    confidence = float(scores[best_index] / max(float(scores[zero_index]), 1e-6))
+
+    return float(angles[best_index]), confidence
+
+
 def predict_skew(image, model, device):
-    """Predict the correction angle and rotate the document."""
+    """
+    Predict a correction angle with the CNN, then validate it using
+    horizontal projection profiles. When the projection estimate has
+    a clear advantage, use it to prevent CNN over-correction.
+    """
     image = prepare_grayscale(image)
 
     transform = transforms.Compose([
@@ -21,7 +61,12 @@ def predict_skew(image, model, device):
 
     model.eval()
     with torch.inference_mode():
-        angle = float(model(tensor).item())
+        cnn_angle = float(model(tensor).item())
+
+    profile_angle, profile_confidence = _estimate_projection_correction(image)
+
+    # A 2% or greater score gain indicates a useful horizontal alignment signal.
+    angle = profile_angle if profile_confidence >= 1.02 else cnn_angle
 
     corrected = image.rotate(
         angle,
