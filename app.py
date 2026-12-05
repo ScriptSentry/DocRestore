@@ -141,18 +141,26 @@ bin_threshold = st.sidebar.slider(
     min_value=0.30, max_value=0.70, value=default_threshold, step=0.05,
     help="Uses validation-selected settings when results/validation_threshold_selection/binarization_inference_config.json exists."
 )
+inference_options = ["training-matched", "native-resolution tiled (experimental)"]
+saved_inference_mode = validation_config.get("inference_mode", "training-matched")
+if saved_inference_mode not in inference_options:
+    saved_inference_mode = "training-matched"
 binarization_mode = st.sidebar.selectbox(
     "CNN inference mode",
-    options=["training-matched", "native-resolution tiled (experimental)"],
-    index=0,
+    options=inference_options,
+    index=inference_options.index(saved_inference_mode),
     help="Training-matched reproduces the 512x512 whole-page preprocessing used during training. Tiled inference keeps source pixel scale but changes the model's input distribution."
 )
-blend_mode = st.sidebar.selectbox(
-    "Tile probability blending",
-    options=["hann", "uniform"],
-    index=["hann", "uniform"].index(default_blend),
-    format_func=lambda value: "Hann (raised-cosine)" if value == "hann" else "Uniform average",
-)
+if binarization_mode == "native-resolution tiled (experimental)":
+    blend_mode = st.sidebar.selectbox(
+        "Tile probability blending",
+        options=["hann", "uniform"],
+        index=["hann", "uniform"].index(default_blend),
+        format_func=lambda value: "Hann (raised-cosine)" if value == "hann" else "Uniform average",
+    )
+else:
+    blend_mode = "hann"
+    st.sidebar.caption("Tile blending is not applicable to training-matched inference.")
 if validation_config:
     st.sidebar.caption(
         f"Loaded validation setting: threshold {default_threshold:.2f}, "
@@ -271,10 +279,16 @@ if results is not None:
             "The classical result is a Gaussian local-threshold reference, "
             "not a CNN prediction."
         )
-        st.caption(
-            f"Tile threshold: {results['bin_threshold']:.2f} | "
-            f"Probability blending: {results['blend_mode']}"
-        )
+        if results["binarization_mode"] == "training-matched":
+            st.caption(
+                f"Threshold: {results['bin_threshold']:.2f} | "
+                "Inference: training-matched whole-page 512×512"
+            )
+        else:
+            st.caption(
+                f"Tile threshold: {results['bin_threshold']:.2f} | "
+                f"Probability blending: {results['blend_mode']} (experimental)"
+            )
         left, right = st.columns(2)
         with left:
             st.image(
