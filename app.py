@@ -1,4 +1,5 @@
 import hashlib
+import json
 import time
 import zipfile
 from io import BytesIO
@@ -6,10 +7,11 @@ from pathlib import Path
 
 import streamlit as st
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from models import SkewRegressor, UNet
 from preprocessing import (
+    extract_textline_boxes,
     gaussian_local_threshold,
     predict_binarization,
     predict_skew,
@@ -124,6 +126,7 @@ if st.button("Process document", type="primary", use_container_width=True):
         textline_mask = predict_textline(
             corrected, text_model, DEVICE
         )
+        textline_boxes = extract_textline_boxes(textline_mask)
 
     elapsed = time.perf_counter() - start_time
 
@@ -132,6 +135,7 @@ if st.button("Process document", type="primary", use_container_width=True):
         "cnn_binarized": cnn_binarized,
         "classical_binarized": classical_binarized,
         "textline_mask": textline_mask,
+        "textline_boxes": textline_boxes,
         "predicted_angle": predicted_angle,
         "elapsed": elapsed,
     }
@@ -144,6 +148,7 @@ if results is not None:
     cnn_binarized = results["cnn_binarized"]
     classical_binarized = results["classical_binarized"]
     textline_mask = results["textline_mask"]
+    textline_boxes = results["textline_boxes"]
 
     st.success(
         f"Processing completed in {results['elapsed']:.2f} seconds."
@@ -225,6 +230,17 @@ if results is not None:
             overlay,
             textline_mask,
         )
+
+        box_overlay = corrected.convert("RGB")
+        draw = ImageDraw.Draw(box_overlay)
+        for x_min, y_min, x_max, y_max in textline_boxes:
+            draw.rectangle(
+                (x_min, y_min, max(x_min, x_max - 1), max(y_min, y_max - 1)),
+                outline=(0, 180, 0),
+                width=max(2, corrected.width // 500),
+            )
+
+        st.metric("Approximate text lines detected", len(textline_boxes))
         left, right = st.columns(2)
         with left:
             st.image(
@@ -238,6 +254,30 @@ if results is not None:
                 caption="Predicted regions overlaid on the document",
                 use_container_width=True,
             )
+            st.image(
+                box_overlay,
+                caption="Approximate text-line bounding boxes",
+                use_container_width=True,
+            )
+        boxes_json = json.dumps(
+            [
+                {
+                    "line_number": index + 1,
+                    "x_min": box[0],
+                    "y_min": box[1],
+                    "x_max": box[2],
+                    "y_max": box[3],
+                }
+                for index, box in enumerate(textline_boxes)
+            ],
+            indent=2,
+        )
+        st.download_button(
+            "Download text-line bounding boxes (JSON)",
+            data=boxes_json.encode("utf-8"),
+            file_name="textline_boxes.json",
+            mime="application/json",
+        )
         st.download_button(
             "Download text-line mask",
             data=pil_to_png_bytes(textline_mask),
@@ -257,6 +297,14 @@ if results is not None:
         zip_file.writestr(
             "textline_segmentation_experimental.png",
             pil_to_png_bytes(textline_mask),
+        )
+        zip_file.writestr(
+            "textline_boxes.json",
+            boxes_json,
+        )
+        zip_file.writestr(
+            "textline_boxes_visualization.png",
+            pil_to_png_bytes(box_overlay),
         )
 
     st.download_button(
