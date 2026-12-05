@@ -46,3 +46,18 @@ See [docs/FINALIZATION_STATUS.md](docs/FINALIZATION_STATUS.md) for the latest ou
 The Streamlit app defaults to **training-matched whole-page inference**: the complete page is resized with aspect ratio preserved into a centered 512×512 white canvas, matching the `BinarizationDataset` preprocessing used to train the U-Net. Native-resolution tiled inference is available as an experimental alternative because it changes the model input distribution. Keep the CNN threshold at 0.50 unless the original prepared validation images and pseudo-masks are available and `scripts/evaluate_binarization_validation.py` has been run on that validation split. Do not tune on the FUNSD test split.
 
 See [docs/FINALIZATION_STATUS.md](docs/FINALIZATION_STATUS.md) for the source-data audit and current research limitations.
+
+
+## Validation-selected binarization settings
+
+The complete prepared validation split was evaluated (30 documents) using the training-matched whole-page U-Net preprocessing. The selected threshold is **0.45** by macro mean F1 against the automatically generated Adaptive Gaussian pseudo-labels (macro F1 0.8102; macro IoU 0.6819). The configuration is stored at `results/validation_threshold_selection/binarization_inference_config.json`, and the full threshold comparison is in `validation_threshold_summary.csv` in the same directory.
+
+These are validation pseudo-label agreement metrics, not manually verified ground-truth accuracy. The test split was not used for threshold selection. For reproducibility, run:
+
+```bash
+python scripts/evaluate_binarization_validation.py \\
+  --data-root /path/to/DocRestore_backup \\
+  --checkpoint checkpoints/binarization_unet_best.pth
+```
+
+The data root should contain `cnn_dataset/binarization/binarization_manifest.csv` and the `validation/images` and `validation/masks` folders. See [the finalization audit](docs/FINALIZATION_STATUS.md) for annotation integrity results and remaining deployment checks.
