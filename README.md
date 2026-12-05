@@ -39,3 +39,10 @@ checkpoints/
 ## Finalization and validation
 
 See [docs/FINALIZATION_STATUS.md](docs/FINALIZATION_STATUS.md) for the latest output review, limitations, and validation procedure. To select tiled binarization settings without using the held-out test split, run `scripts/evaluate_binarization_validation.py` on the validation dataset. The app uses the generated validation config when present; otherwise it retains the documented default threshold.
+
+
+## Binarization inference modes
+
+The Streamlit app defaults to **training-matched whole-page inference**: the complete page is resized with aspect ratio preserved into a centered 512×512 white canvas, matching the `BinarizationDataset` preprocessing used to train the U-Net. Native-resolution tiled inference is available as an experimental alternative because it changes the model input distribution. Keep the CNN threshold at 0.50 unless the original prepared validation images and pseudo-masks are available and `scripts/evaluate_binarization_validation.py` has been run on that validation split. Do not tune on the FUNSD test split.
+
+See [docs/FINALIZATION_STATUS.md](docs/FINALIZATION_STATUS.md) for the source-data audit and current research limitations.
