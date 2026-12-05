@@ -122,6 +122,15 @@ blend_mode = st.sidebar.selectbox(
     options=["hann", "uniform"],
     format_func=lambda value: "Hann (raised-cosine)" if value == "hann" else "Uniform average",
 )
+sauvola_window = st.sidebar.select_slider(
+    "Sauvola local window",
+    options=[21, 31, 41, 51],
+    value=31,
+)
+sauvola_k = st.sidebar.slider(
+    "Sauvola sensitivity (k)",
+    min_value=0.10, max_value=0.35, value=0.20, step=0.05,
+)
 if st.button("Process document", type="primary", use_container_width=True):
     start_time = time.perf_counter()
 
@@ -137,7 +146,7 @@ if st.button("Process document", type="primary", use_container_width=True):
             corrected, radius=15, offset=15
         )
         sauvola_binarized = sauvola_local_threshold(
-            corrected, window_size=31, k=0.20
+            corrected, window_size=sauvola_window, k=sauvola_k
         )
         textline_mask = predict_textline(
             corrected, text_model, DEVICE
@@ -158,6 +167,8 @@ if st.button("Process document", type="primary", use_container_width=True):
         "retained_components": retained_components,
         "bin_threshold": bin_threshold,
         "blend_mode": blend_mode,
+        "sauvola_window": sauvola_window,
+        "sauvola_k": sauvola_k,
         "predicted_angle": predicted_angle,
         "elapsed": elapsed,
     }
@@ -244,6 +255,11 @@ if results is not None:
                 mime="image/png",
                 key="download_classical_bin",
             )
+        st.caption(
+            f"Sauvola parameters: window={results['sauvola_window']} px, "
+            f"k={results['sauvola_k']:.2f}. This is a classical local-adaptive "
+            "comparison, not a learned CNN output."
+        )
         st.image(
             sauvola_binarized,
             caption="Classical Sauvola-style local-threshold comparison",
@@ -343,6 +359,35 @@ if results is not None:
 
     archive = BytesIO()
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        run_metadata = {
+            "input_dimensions": [original.width, original.height],
+            "predicted_skew_correction_degrees": results["predicted_angle"],
+            "binarization": {
+                "method": "overlapping native-resolution U-Net tiles",
+                "tile_size": 512,
+                "overlap": 128,
+                "threshold": results["bin_threshold"],
+                "blend_mode": results["blend_mode"],
+                "threshold_status": "user-selected; validation-selected config is not automatically loaded"
+            },
+            "classical_sauvola": {
+                "window_size": results["sauvola_window"],
+                "k": results["sauvola_k"]
+            },
+            "textline": {
+                "row_projection_candidate_boxes": len(results["textline_boxes"]),
+                "connected_component_cluster_candidate_boxes": len(results["textline_instances"]),
+                "retained_connected_components": results["retained_components"],
+                "status": "experimental candidate regions; no held-out manual line ground truth"
+            },
+            "limitations": [
+                "Binarization training targets are automatically generated pseudo-labels.",
+                "Text-line training targets are provisional BCS-derived masks.",
+                "No manually verified held-out text-line annotations are available.",
+                "No OCR CER/WER evaluation is included."
+            ]
+        }
+        zip_file.writestr("run_metadata.json", json.dumps(run_metadata, indent=2))
         zip_file.writestr("original.png", pil_to_png_bytes(original))
         zip_file.writestr("skew_corrected.png", pil_to_png_bytes(corrected))
         zip_file.writestr("cnn_binarized.png", pil_to_png_bytes(cnn_binarized))
