@@ -1,3 +1,4 @@
+import hashlib
 import time
 import zipfile
 from io import BytesIO
@@ -90,8 +91,15 @@ if uploaded_file is None:
     st.info("Upload a document image to begin.")
     st.stop()
 
+uploaded_bytes = uploaded_file.getvalue()
+upload_signature = hashlib.sha256(uploaded_bytes).hexdigest()
+
+if st.session_state.get("docrestore_upload_signature") != upload_signature:
+    st.session_state.pop("docrestore_results", None)
+    st.session_state["docrestore_upload_signature"] = upload_signature
+
 try:
-    original = Image.open(uploaded_file).convert("L")
+    original = Image.open(BytesIO(uploaded_bytes)).convert("L")
 except Exception as error:
     st.error(f"Could not read the uploaded image: {error}")
     st.stop()
