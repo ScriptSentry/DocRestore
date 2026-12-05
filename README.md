@@ -34,3 +34,8 @@ checkpoints/
   binarization_unet_best.pth
   textline_unet_best.pth
 ```
+
+
+## Finalization and validation
+
+See [docs/FINALIZATION_STATUS.md](docs/FINALIZATION_STATUS.md) for the latest output review, limitations, and validation procedure. To select tiled binarization settings without using the held-out test split, run `scripts/evaluate_binarization_validation.py` on the validation dataset. The app uses the generated validation config when present; otherwise it retains the documented default threshold.
