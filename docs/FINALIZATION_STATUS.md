@@ -104,3 +104,43 @@ Use training-matched whole-page binarization as the default. Keep tiled inferenc
 ## Final status
 
 The source-data audit is complete. The deployment default now matches the binarization model's documented training preprocessing. The repository is not claiming a completed threshold calibration, independently validated text-line segmentation, OCR improvement, or a successful live Streamlit deployment smoke test.
+
+
+## Full-backup validation run (completed)
+
+The complete backup supplied the prepared binarization validation split and manifest. The threshold sweep was run locally with the repository U-Net architecture and the `binarization_unet_best.pth` checkpoint from the previously supplied final-artifacts archive.
+
+- Validation documents evaluated: **30 / 30**
+- Thresholds evaluated: **0.30 to 0.70**, step 0.05
+- Inference: **training-matched whole-page 512×512 letterbox**, matching the documented training preprocessing
+- Selection metric: macro mean F1 across validation documents
+- Selected threshold: **0.45**
+- Selected macro precision: **0.7583**
+- Selected macro recall: **0.8703**
+- Selected macro F1: **0.8102**
+- Selected macro IoU: **0.6819**
+
+At threshold 0.50, macro F1 was **0.8055** and macro IoU was **0.6752**. The 0.45 threshold improved macro F1 by approximately **0.0047** on this validation pseudo-label set. This is a modest gain, not evidence of a large quality improvement.
+
+Files committed:
+- `results/validation_threshold_selection/binarization_inference_config.json`
+- `results/validation_threshold_selection/validation_threshold_summary.csv`
+- `scripts/evaluate_binarization_validation.py`
+
+The Streamlit app reads the validation-selected config and defaults to training-matched inference. The tile-blending selector is shown only when the experimental tiled mode is selected; blending does not apply to whole-page inference.
+
+**Important:** the validation reference masks are automatically generated Adaptive Gaussian pseudo-labels. These scores quantify agreement with those labels, not independently verified document binarization quality. The held-out test split was not used for threshold selection.
+
+## Text-line annotation integrity audit
+
+The full backup contains 7,875 final candidate line annotations across 149 pages (119 training and 30 validation pages). The assignment-check table reports all 149 pages passing word-assignment checks: 18,551 / 18,551 training words and 3,961 / 3,961 validation words assigned exactly once. The audit found zero negative/degenerate boxes and zero boxes extending beyond page dimensions.
+
+These annotations are automatically grouped from FUNSD word/entity geometry and remain derived candidate line labels, not independently hand-drawn line-level ground truth. The 50-page test split has no corresponding final text-line annotation set in this backup. Therefore, these integrity checks do not establish text-line segmentation accuracy or test-set generalization.
+
+## Current finalization state
+
+- Validation-only binarization threshold selection: **completed** on 30 validation pages.
+- Selected deployment threshold: **0.45**, training-matched whole-page mode.
+- Test split: **not used** for calibration.
+- Text-line annotation integrity: **passed structural checks**; semantic line correctness remains unverified.
+- Live Streamlit deployment smoke test: **still requires running the deployed application and checking several uploads**.
