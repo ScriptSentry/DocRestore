@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Select tiled CNN binarization settings on the VALIDATION split only.
+"""Select the training-matched U-Net binarization threshold on validation only.
 
-Expected data layout:
+Expected:
   DATA_ROOT/cnn_dataset/binarization/binarization_manifest.csv
   DATA_ROOT/cnn_dataset/binarization/validation/images/<image_id>.png
   DATA_ROOT/cnn_dataset/binarization/validation/masks/<image_id>.png
 
-The masks are automatically generated pseudo-labels (black foreground,
-white background), not manually verified ground truth. Do not point this
-script at the test split.
+Masks are automatically generated Adaptive Gaussian pseudo-labels, not
+manually verified ground truth. Never use the test split for selection.
 """
 import argparse
 import json
@@ -18,34 +17,54 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
+from torchvision import transforms
 
 from models import UNet
-from preprocessing import predict_binarization
 
 
-def scores(prediction, target):
-    pred = np.asarray(prediction.convert("L")) < 128
+def calculate_scores(probability_u8, target):
+    prediction = probability_u8 >= 128
     truth = np.asarray(target.convert("L")) < 128
-    if pred.shape != truth.shape:
-        raise ValueError(f"Prediction/mask shape mismatch: {pred.shape} vs {truth.shape}")
-    tp = int(np.logical_and(pred, truth).sum())
-    fp = int(np.logical_and(pred, ~truth).sum())
-    fn = int(np.logical_and(~pred, truth).sum())
+    if prediction.shape != truth.shape:
+        raise ValueError(f"Shape mismatch: {prediction.shape} vs {truth.shape}")
+    tp = int(np.logical_and(prediction, truth).sum())
+    fp = int(np.logical_and(prediction, ~truth).sum())
+    fn = int(np.logical_and(~prediction, truth).sum())
     precision = tp / max(tp + fp, 1)
     recall = tp / max(tp + fn, 1)
     f1 = 2 * precision * recall / max(precision + recall, 1e-12)
     iou = tp / max(tp + fp + fn, 1)
-    return tp, fp, fn, precision, recall, f1, iou
+    return precision, recall, f1, iou
+
+
+def predict_probability_u8(image, model, device):
+    """Match BinarizationDataset: whole-page 512px letterbox, LANCZOS resize."""
+    scale = min(512 / image.width, 512 / image.height)
+    new_width = max(1, round(image.width * scale))
+    new_height = max(1, round(image.height * scale))
+    resized = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("L", (512, 512), 255)
+    x = (512 - new_width) // 2
+    y = (512 - new_height) // 2
+    canvas.paste(resized, (x, y))
+    tensor = transforms.ToTensor()(canvas).unsqueeze(0).to(device)
+
+    with torch.inference_mode():
+        probability = torch.sigmoid(model(tensor))[0, 0].cpu().numpy()
+
+    probability = probability[y:y + new_height, x:x + new_width]
+    restored = Image.fromarray(
+        np.uint8(np.clip(probability * 255, 0, 255))
+    ).resize(image.size, Image.Resampling.BILINEAR)
+    return np.asarray(restored, dtype=np.uint8)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-root", required=True, type=Path,
-                        help="Root containing cnn_dataset/binarization")
-    parser.add_argument("--checkpoint", default="checkpoints/binarization_unet_best.pth",
-                        type=Path)
-    parser.add_argument("--output-dir", default="results/validation_threshold_selection",
-                        type=Path)
+    parser.add_argument("--data-root", required=True, type=Path)
+    parser.add_argument("--checkpoint", default="checkpoints/binarization_unet_best.pth", type=Path)
+    parser.add_argument("--output-dir", default="results/validation_threshold_selection", type=Path)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
@@ -53,18 +72,18 @@ def main():
     manifest_path = root / "binarization_manifest.csv"
     image_dir = root / "validation" / "images"
     mask_dir = root / "validation" / "masks"
-    if not manifest_path.exists() or not image_dir.exists() or not mask_dir.exists():
-        raise FileNotFoundError(
-            "Validation data not found. Expected binarization_manifest.csv and "
-            "validation/images + validation/masks under DATA_ROOT/cnn_dataset/binarization."
-        )
+    for required in (manifest_path, image_dir, mask_dir):
+        if not required.exists():
+            raise FileNotFoundError(f"Required validation input not found: {required}")
 
     manifest = pd.read_csv(manifest_path)
-    if "split" not in manifest or "image_id" not in manifest:
+    if not {"split", "image_id"}.issubset(manifest.columns):
         raise ValueError("Manifest must contain split and image_id columns.")
-    validation_ids = manifest.loc[manifest["split"] == "validation", "image_id"].astype(str).tolist()
+    validation_ids = manifest.loc[
+        manifest["split"].astype(str).str.lower() == "validation", "image_id"
+    ].astype(str).tolist()
     if not validation_ids:
-        raise ValueError("Manifest contains no validation samples.")
+        raise ValueError("No validation rows found in manifest.")
 
     device = torch.device(args.device)
     model = UNet(base=16).to(device)
@@ -72,50 +91,45 @@ def main():
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
 
-    thresholds = [round(x, 2) for x in np.arange(0.30, 0.701, 0.05)]
-    blends = ["hann", "uniform"]
-    rows = []
-
+    thresholds = [round(float(value), 2) for value in np.arange(0.30, 0.701, 0.05)]
+    rows, skipped = [], []
     for image_id in validation_ids:
         image_path = image_dir / f"{image_id}.png"
         mask_path = mask_dir / f"{image_id}.png"
-        if not image_path.exists() or not mask_path.exists():
-            print(f"SKIP {image_id}: image or pseudo-mask missing")
+        if not image_path.is_file() or not mask_path.is_file():
+            skipped.append(image_id)
             continue
+
         image = Image.open(image_path).convert("L")
         target = Image.open(mask_path).convert("L")
         if target.size != image.size:
             target = target.resize(image.size, Image.Resampling.NEAREST)
 
-        for blend in blends:
-            for threshold in thresholds:
-                prediction = predict_binarization(
-                    image, model, device, threshold=threshold,
-                    tile_size=512, overlap=128, blend_mode=blend
-                )
-                tp, fp, fn, precision, recall, f1, iou = scores(prediction, target)
-                rows.append({
-                    "image_id": image_id, "blend_mode": blend,
-                    "threshold": threshold, "tp": tp, "fp": fp, "fn": fn,
-                    "precision": precision, "recall": recall, "f1": f1, "iou": iou
-                })
+        probability_u8 = predict_probability_u8(image, model, device)
+        for threshold in thresholds:
+            binary_probability = np.where(
+                probability_u8 >= int(round(threshold * 255)), 255, 0
+            ).astype(np.uint8)
+            precision, recall, f1, iou = calculate_scores(binary_probability, target)
+            rows.append({
+                "image_id": image_id, "threshold": threshold,
+                "precision": precision, "recall": recall, "f1": f1, "iou": iou
+            })
 
     if not rows:
-        raise RuntimeError("No validation images were successfully evaluated.")
-
+        raise RuntimeError("No validation images could be evaluated.")
     per_image = pd.DataFrame(rows)
-    summary = (per_image.groupby(["blend_mode", "threshold"], as_index=False)
-               .agg(mean_precision=("precision", "mean"),
-                    mean_recall=("recall", "mean"),
-                    mean_f1=("f1", "mean"),
-                    mean_iou=("iou", "mean"),
-                    images=("image_id", "nunique")))
-    # Choose by macro mean F1; deterministic tie-break prefers lower threshold.
+    summary = (per_image.groupby("threshold", as_index=False)
+               .agg(macro_precision=("precision", "mean"),
+                    macro_recall=("recall", "mean"),
+                    macro_f1=("f1", "mean"),
+                    macro_iou=("iou", "mean"),
+                    documents=("image_id", "nunique")))
     summary = summary.sort_values(
-        ["mean_f1", "mean_iou", "threshold"],
+        ["macro_f1", "macro_iou", "threshold"],
         ascending=[False, False, True]
     ).reset_index(drop=True)
-    best = summary.iloc[0].to_dict()
+    best = summary.iloc[0]
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     per_image.to_csv(args.output_dir / "validation_threshold_per_image.csv", index=False)
@@ -123,21 +137,26 @@ def main():
     config = {
         "selected_on": "validation",
         "split": "validation",
-        "reference_type": "automatically generated binarization pseudo-labels",
+        "reference_type": "automatically generated Adaptive Gaussian pseudo-labels",
         "metric": "macro_mean_f1",
-        "threshold": float(best["threshold"]),
-        "blend_mode": str(best["blend_mode"]),
-        "validation_images": int(best["images"]),
-        "mean_f1": float(best["mean_f1"]),
-        "mean_iou": float(best["mean_iou"]),
-        "warning": "This selection optimizes agreement with pseudo-labels, not verified ground-truth binarization quality."
+        "inference_mode": "training-matched",
+        "threshold": float(best.threshold),
+        "blend_mode": "hann",
+        "validation_images": int(best.documents),
+        "macro_precision": float(best.macro_precision),
+        "macro_recall": float(best.macro_recall),
+        "mean_f1": float(best.macro_f1),
+        "mean_iou": float(best.macro_iou),
+        "warning": "Selection optimizes agreement with automatically generated pseudo-labels, not manually verified ground truth."
     }
     (args.output_dir / "binarization_inference_config.json").write_text(
         json.dumps(config, indent=2), encoding="utf-8"
     )
     print(summary.to_string(index=False))
-    print("\nSELECTED VALIDATION CONFIG")
+    print("\nSelected validation configuration:")
     print(json.dumps(config, indent=2))
+    if skipped:
+        print(f"Skipped {len(skipped)} missing validation pairs: {skipped}")
 
 
 if __name__ == "__main__":
