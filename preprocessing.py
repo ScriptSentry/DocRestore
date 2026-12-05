@@ -153,7 +153,7 @@ def _tile_starts(length, tile_size=512, overlap=128):
 
 
 def predict_binarization(image, model, device, threshold=0.5,
-                         tile_size=512, overlap=128):
+                         tile_size=512, overlap=128, blend_mode="hann"):
     """
     Run the trained U-Net on overlapping native-resolution tiles.
 
@@ -186,12 +186,16 @@ def predict_binarization(image, model, device, threshold=0.5,
     y_positions = _tile_starts(height, tile_size, overlap)
     x_positions = _tile_starts(width, tile_size, overlap)
 
-    # Raised-cosine blending gives tile centers more influence while
-    # retaining a small nonzero edge weight for complete image coverage.
-    window_1d = np.hanning(tile_size).astype(np.float32)
-    blend_window = np.maximum(
-        np.outer(window_1d, window_1d), 0.05
-    )
+    # Compare uniform averaging with raised-cosine overlap blending.
+    if blend_mode == "hann":
+        window_1d = np.hanning(tile_size).astype(np.float32)
+        blend_window = np.maximum(
+            np.outer(window_1d, window_1d), 0.05
+        )
+    elif blend_mode == "uniform":
+        blend_window = np.ones((tile_size, tile_size), dtype=np.float32)
+    else:
+        raise ValueError("blend_mode must be 'hann' or 'uniform'.")
 
     probability_sum = np.zeros((height, width), dtype=np.float32)
     weight_sum = np.zeros((height, width), dtype=np.float32)
@@ -293,6 +297,103 @@ def extract_textline_boxes(mask, min_row_pixels=None, row_gap=3):
         boxes.append([x_min, int(y_min), x_max, int(y_max) + 1])
 
     return boxes
+
+def extract_textline_instances(mask, min_area=6, min_component_height=2,
+                              center_tolerance=None):
+    """
+    Experimental instance grouping from a semantic text-line mask.
+
+    Connected components are filtered, then grouped by vertical center.
+    Returns line-like boxes [x_min, y_min, x_max, y_max] and the number
+    of retained connected components. These are candidate regions, not
+    verified text-line annotations.
+    """
+    import cv2
+
+    binary = (np.asarray(mask.convert("L")) >= 128).astype(np.uint8)
+    height, width = binary.shape
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(
+        binary, connectivity=8
+    )
+
+    components = []
+    for idx in range(1, count):
+        x, y, w, h, area = [int(v) for v in stats[idx]]
+        if area < min_area or h < min_component_height or w < 2:
+            continue
+        # Exclude very thin page-wide rules and narrow vertical page artifacts.
+        if w > 0.90 * width and h <= 4:
+            continue
+        if h > 0.18 * height and w < 0.04 * width:
+            continue
+        components.append((x, y, x + w, y + h, area))
+
+    if not components:
+        return [], 0
+
+    median_height = float(np.median([c[3] - c[1] for c in components]))
+    tolerance = (
+        float(center_tolerance)
+        if center_tolerance is not None
+        else max(5.0, 0.70 * median_height)
+    )
+
+    clusters = []
+    for component in sorted(components, key=lambda c: (c[1] + c[3]) / 2):
+        cy = (component[1] + component[3]) / 2
+        matches = [
+            (abs(cy - group["center"]), index)
+            for index, group in enumerate(clusters)
+            if abs(cy - group["center"]) <= tolerance
+        ]
+        if matches:
+            _, index = min(matches)
+            group = clusters[index]
+            group["components"].append(component)
+            group["center"] = float(np.median([
+                (item[1] + item[3]) / 2 for item in group["components"]
+            ]))
+        else:
+            clusters.append({"center": cy, "components": [component]})
+
+    boxes = []
+    for group in clusters:
+        items = group["components"]
+        boxes.append([
+            min(item[0] for item in items),
+            min(item[1] for item in items),
+            max(item[2] for item in items),
+            max(item[3] for item in items),
+        ])
+
+    boxes.sort(key=lambda box: (box[1], box[0]))
+    return boxes, len(components)
+
+
+def sauvola_local_threshold(image, window_size=31, k=0.20, dynamic_range=128.0):
+    """
+    Sauvola-style local thresholding using local mean and standard deviation.
+    This is a classical comparison output, not a learned prediction.
+    """
+    import cv2
+
+    gray = np.asarray(prepare_grayscale(image), dtype=np.float32)
+    if window_size < 3 or window_size % 2 == 0:
+        raise ValueError("window_size must be an odd integer >= 3.")
+
+    mean = cv2.boxFilter(
+        gray, ddepth=-1, ksize=(window_size, window_size),
+        normalize=True, borderType=cv2.BORDER_REFLECT
+    )
+    mean_sq = cv2.boxFilter(
+        gray * gray, ddepth=-1, ksize=(window_size, window_size),
+        normalize=True, borderType=cv2.BORDER_REFLECT
+    )
+    std = np.sqrt(np.maximum(mean_sq - mean * mean, 0.0))
+    threshold = mean * (1.0 + k * (std / dynamic_range - 1.0))
+    binary = np.where(gray > threshold, 255, 0).astype(np.uint8)
+    return Image.fromarray(binary, mode="L")
+
 
 def gaussian_local_threshold(image, radius=15, offset=15):
     """
