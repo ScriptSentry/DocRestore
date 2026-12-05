@@ -63,3 +63,44 @@ The Streamlit app automatically loads the config from `results/validation_thresh
 The validation threshold selector is implemented but must be run where the actual validation images, pseudo-masks, manifest, and checkpoint are available. The latest output ZIP contains inference outputs only, not the validation dataset. Do not select a threshold from held-out test output or tune against the single demonstration document.
 
 After running the selector, deploy the generated config with the app and perform a final multi-document visual smoke test.
+
+## Final review of the newly uploaded source package
+
+Files reviewed:
+- Original FUNSD package: 149 training pages and 50 testing pages, with corresponding JSON annotations.
+- `funsd_annotation_audit.csv`: 199 page records; 149 training and 50 testing; 0 invalid boxes and no reported audit issues.
+- `02-cnn-training-evaluation-ipynb`: confirms binarization training input is a complete page resized with aspect ratio preserved into a centered 512×512 white canvas; target mask uses black foreground and white background. Text-line model uses provisional BCS-derived masks.
+- `DocRestore_Final_Artifacts`: three checkpoints and recorded evaluation metrics.
+- `DocRestore_Textline_Postprocessing`: five example masks and post-processing comparison.
+
+## Important deployment correction
+
+The earlier native-resolution tiled inference changes the input distribution relative to training. The U-Net was trained on whole-page 512×512 letterboxed images, not native-scale crops. Tiled inference remains available as an explicitly experimental option, but the Streamlit default is now **training-matched whole-page inference**.
+
+The app now exposes:
+- Training-matched whole-page binarization (recommended baseline)
+- Native-resolution tiled binarization (experimental)
+- CNN threshold and blending controls
+- Gaussian and Sauvola classical comparison outputs
+- Exported run metadata recording the selected mode and limitations
+
+## Data availability and what can be evaluated
+
+The newly uploaded FUNSD archive contains the original train/test images and JSON annotations. The annotation audit covers all 199 pages and reports zero invalid boxes. However, these files do **not** include the prepared CNN binarization directory, its exact `binarization_manifest.csv`, or the generated train/validation pseudo-mask folders used for checkpoint training.
+
+The notebook references those prepared files as a separate Kaggle dataset. The uploaded final-artifacts ZIP contains checkpoints, histories, summary metrics, and visualizations, but not the prepared CNN dataset.
+
+Therefore:
+- The exact checkpoint validation split cannot be reconstructed safely from the uploaded files alone.
+- Do not tune threshold/blending against the 50-page FUNSD test split.
+- The validation selector is implemented, but requires the original prepared validation images and pseudo-masks to produce a defensible checkpoint-specific config.
+- FUNSD JSON annotations contain word/entity-level boxes; the supplied audit CSV is a page-level integrity summary. Neither is a manually verified text-line segmentation benchmark.
+- The five-page text-line post-processing archive is qualitative evidence only.
+
+## Current recommended demonstration configuration
+
+Use training-matched whole-page binarization as the default. Keep tiled inference labelled experimental. Leave the CNN threshold at 0.50 until the original validation pseudo-mask package is supplied and the validation-only selector is run. Present Gaussian/Sauvola as classical baselines and text-line boxes as candidate regions, not validated line detections.
+
+## Final status
+
+The source-data audit is complete. The deployment default now matches the binarization model's documented training preprocessing. The repository is not claiming a completed threshold calibration, independently validated text-line segmentation, OCR improvement, or a successful live Streamlit deployment smoke test.
