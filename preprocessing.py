@@ -138,25 +138,88 @@ def _restore_probability(probability, original_size, geometry):
     return np.asarray(probability_image, dtype=np.uint8)
 
 
-def predict_binarization(image, model, device, threshold=0.5):
+def _tile_starts(length, tile_size=512, overlap=128):
+    """Return evenly spaced tile origins that cover an image dimension."""
+    if length <= tile_size:
+        return [0]
+
+    stride = tile_size - overlap
+    tile_count = max(2, int(np.ceil((length - overlap) / stride)))
+
+    return [
+        int(round(position))
+        for position in np.linspace(0, length - tile_size, tile_count)
+    ]
+
+
+def predict_binarization(image, model, device, threshold=0.5,
+                         tile_size=512, overlap=128):
     """
-    Run the trained U-Net.
-    Training targets use 1=foreground and 0=background;
-    return a conventional document image with black foreground on white.
+    Run the trained U-Net on overlapping native-resolution tiles.
+
+    The training pipeline resized each complete page to a 512x512
+    letterboxed canvas. At inference, this tiled mode keeps source pixels
+    at their original scale and uses 512x512 crops. Overlapping probability
+    maps are blended before thresholding to reduce tile-boundary artifacts.
+
+    Returns a conventional document image with black foreground on white.
     """
-    canvas, original_size, geometry = _letterbox_binarization(image)
-    tensor = transforms.ToTensor()(canvas).unsqueeze(0).to(device)
+    if tile_size != 512:
+        raise ValueError("The trained U-Net expects 512x512 inference tiles.")
+    if overlap < 0 or overlap >= tile_size:
+        raise ValueError("overlap must be between 0 and tile_size - 1.")
+
+    gray = prepare_grayscale(image)
+    source = np.asarray(gray, dtype=np.uint8)
+    original_height, original_width = source.shape
+
+    pad_height = max(0, tile_size - original_height)
+    pad_width = max(0, tile_size - original_width)
+    padded = np.pad(
+        source,
+        ((0, pad_height), (0, pad_width)),
+        mode="constant",
+        constant_values=255
+    )
+
+    height, width = padded.shape
+    y_positions = _tile_starts(height, tile_size, overlap)
+    x_positions = _tile_starts(width, tile_size, overlap)
+
+    # Raised-cosine blending gives tile centers more influence while
+    # retaining a small nonzero edge weight for complete image coverage.
+    window_1d = np.hanning(tile_size).astype(np.float32)
+    blend_window = np.maximum(
+        np.outer(window_1d, window_1d), 0.05
+    )
+
+    probability_sum = np.zeros((height, width), dtype=np.float32)
+    weight_sum = np.zeros((height, width), dtype=np.float32)
 
     model.eval()
     with torch.inference_mode():
-        logits = model(tensor)
-        probability = torch.sigmoid(logits)[0, 0].cpu().numpy()
+        for y in y_positions:
+            for x in x_positions:
+                tile = Image.fromarray(
+                    padded[y:y + tile_size, x:x + tile_size],
+                    mode="L"
+                )
+                tensor = transforms.ToTensor()(tile).unsqueeze(0).to(device)
+                logits = model(tensor)
+                probability = torch.sigmoid(logits)[0, 0].cpu().numpy()
 
-    probability = _restore_probability(
-        probability, original_size, geometry
-    )
+                probability_sum[
+                    y:y + tile_size, x:x + tile_size
+                ] += probability * blend_window
 
-    foreground = probability >= int(round(threshold * 255))
+                weight_sum[
+                    y:y + tile_size, x:x + tile_size
+                ] += blend_window
+
+    probability = probability_sum / np.maximum(weight_sum, 1e-6)
+    probability = probability[:original_height, :original_width]
+
+    foreground = probability >= threshold
     binary = np.where(foreground, 0, 255).astype(np.uint8)
 
     return Image.fromarray(binary, mode="L")
