@@ -112,16 +112,50 @@ st.subheader("Input document")
 st.image(original, caption="Original uploaded document", use_container_width=True)
 st.caption(f"Image dimensions: {original.width} × {original.height} pixels")
 
+VALIDATION_CONFIG_PATH = (
+    APP_DIR / "results" / "validation_threshold_selection"
+    / "binarization_inference_config.json"
+)
+validation_config = {}
+if VALIDATION_CONFIG_PATH.is_file():
+    try:
+        candidate_config = json.loads(VALIDATION_CONFIG_PATH.read_text(encoding="utf-8"))
+        if candidate_config.get("selected_on") == "validation":
+            validation_config = candidate_config
+    except (OSError, json.JSONDecodeError):
+        validation_config = {}
+
+default_threshold = float(validation_config.get("threshold", 0.50))
+default_threshold = min(0.70, max(0.30, default_threshold))
+default_blend = validation_config.get("blend_mode", "hann")
+if default_blend not in ("hann", "uniform"):
+    default_blend = "hann"
+threshold_source = (
+    "validation pseudo-label selection"
+    if validation_config else "application default (0.50)"
+)
+
 bin_threshold = st.sidebar.slider(
     "CNN binarization threshold",
-    min_value=0.30, max_value=0.70, value=0.50, step=0.05,
-    help="Experimental threshold control. Compare outputs; no held-out ground-truth tuning is implied."
+    min_value=0.30, max_value=0.70, value=default_threshold, step=0.05,
+    help="Uses validation-selected settings when results/validation_threshold_selection/binarization_inference_config.json exists."
 )
 blend_mode = st.sidebar.selectbox(
     "Tile probability blending",
     options=["hann", "uniform"],
+    index=["hann", "uniform"].index(default_blend),
     format_func=lambda value: "Hann (raised-cosine)" if value == "hann" else "Uniform average",
 )
+if validation_config:
+    st.sidebar.caption(
+        f"Loaded validation setting: threshold {default_threshold:.2f}, "
+        f"{default_blend} blending ({validation_config.get('validation_images', '?')} images)."
+    )
+else:
+    st.sidebar.warning(
+        "No validation-selected threshold config found. Using default 0.50; "
+        "run scripts/evaluate_binarization_validation.py to select one."
+    )
 sauvola_window = st.sidebar.select_slider(
     "Sauvola local window",
     options=[21, 31, 41, 51],
@@ -368,7 +402,8 @@ if results is not None:
                 "overlap": 128,
                 "threshold": results["bin_threshold"],
                 "blend_mode": results["blend_mode"],
-                "threshold_status": "user-selected; validation-selected config is not automatically loaded"
+                "threshold_source": threshold_source,
+                "validation_config_available": bool(validation_config)
             },
             "classical_sauvola": {
                 "window_size": results["sauvola_window"],
