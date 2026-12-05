@@ -77,7 +77,7 @@ def predict_skew(image, model, device):
     return corrected, angle
 
 
-def _letterbox_binarization(image, size=768):
+def _letterbox_binarization(image, size=512):
     """
     Match BinarizationDataset preprocessing:
     aspect-preserving LANCZOS thumbnail, centered on a white canvas.
