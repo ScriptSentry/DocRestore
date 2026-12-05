@@ -229,6 +229,29 @@ def predict_binarization(image, model, device, threshold=0.5,
     return Image.fromarray(binary, mode="L")
 
 
+
+def predict_binarization_letterboxed(image, model, device, threshold=0.5):
+    """
+    Training-matched U-Net inference.
+
+    Mirrors BinarizationDataset preprocessing: resize the complete page
+    to fit within 512x512 using LANCZOS, center on white, infer once,
+    remove padding, and restore probabilities to original dimensions.
+    This is the recommended reference mode because it matches training.
+    """
+    canvas, original_size, geometry = _letterbox_binarization(image, size=512)
+    tensor = transforms.ToTensor()(canvas).unsqueeze(0).to(device)
+
+    model.eval()
+    with torch.inference_mode():
+        logits = model(tensor)
+        probability = torch.sigmoid(logits)[0, 0].cpu().numpy()
+
+    restored = _restore_probability(probability, original_size, geometry)
+    binary = np.where(restored >= int(round(threshold * 255)), 0, 255).astype(np.uint8)
+    return Image.fromarray(binary, mode="L")
+
+
 def predict_textline(image, model, device, threshold=0.5):
     """
     Run the trained text-line U-Net using the same BILINEAR input
