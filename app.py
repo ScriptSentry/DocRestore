@@ -16,6 +16,7 @@ from preprocessing import (
     gaussian_local_threshold,
     sauvola_local_threshold,
     predict_binarization,
+    predict_binarization_letterboxed,
     predict_skew,
     predict_textline,
 )
@@ -140,6 +141,12 @@ bin_threshold = st.sidebar.slider(
     min_value=0.30, max_value=0.70, value=default_threshold, step=0.05,
     help="Uses validation-selected settings when results/validation_threshold_selection/binarization_inference_config.json exists."
 )
+binarization_mode = st.sidebar.selectbox(
+    "CNN inference mode",
+    options=["training-matched", "native-resolution tiled (experimental)"],
+    index=0,
+    help="Training-matched reproduces the 512x512 whole-page preprocessing used during training. Tiled inference keeps source pixel scale but changes the model's input distribution."
+)
 blend_mode = st.sidebar.selectbox(
     "Tile probability blending",
     options=["hann", "uniform"],
@@ -172,10 +179,15 @@ if st.button("Process document", type="primary", use_container_width=True):
         corrected, predicted_angle = predict_skew(
             original, skew_model, DEVICE
         )
-        cnn_binarized = predict_binarization(
-            corrected, bin_model, DEVICE,
-            threshold=bin_threshold, blend_mode=blend_mode
-        )
+        if binarization_mode == "training-matched":
+            cnn_binarized = predict_binarization_letterboxed(
+                corrected, bin_model, DEVICE, threshold=bin_threshold
+            )
+        else:
+            cnn_binarized = predict_binarization(
+                corrected, bin_model, DEVICE,
+                threshold=bin_threshold, blend_mode=blend_mode
+            )
         classical_binarized = gaussian_local_threshold(
             corrected, radius=15, offset=15
         )
@@ -200,6 +212,7 @@ if st.button("Process document", type="primary", use_container_width=True):
         "textline_instances": textline_instances,
         "retained_components": retained_components,
         "bin_threshold": bin_threshold,
+        "binarization_mode": binarization_mode,
         "blend_mode": blend_mode,
         "sauvola_window": sauvola_window,
         "sauvola_k": sauvola_k,
@@ -397,12 +410,13 @@ if results is not None:
             "input_dimensions": [original.width, original.height],
             "predicted_skew_correction_degrees": results["predicted_angle"],
             "binarization": {
-                "method": "overlapping native-resolution U-Net tiles",
-                "tile_size": 512,
-                "overlap": 128,
+                "method": results["binarization_mode"],
+                "tile_size": 512 if results["binarization_mode"] != "training-matched" else None,
+                "overlap": 128 if results["binarization_mode"] != "training-matched" else None,
                 "threshold": results["bin_threshold"],
                 "blend_mode": results["blend_mode"],
                 "threshold_source": threshold_source,
+                "inference_mode": results["binarization_mode"],
                 "validation_config_available": bool(validation_config)
             },
             "classical_sauvola": {
