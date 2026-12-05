@@ -1,0 +1,17 @@
+{
+  "selected_on": "validation",
+  "split": "validation",
+  "reference_type": "automatically generated Adaptive Gaussian pseudo-labels",
+  "metric": "macro_mean_f1",
+  "inference_mode": "training-matched",
+  "threshold": 0.45,
+  "blend_mode": "hann",
+  "validation_images": 30,
+  "macro_precision": 0.7583140814549749,
+  "macro_recall": 0.8702630881972697,
+  "mean_f1": 0.8102272060099669,
+  "mean_iou": 0.6818622022997982,
+  "baseline_threshold_0_50_macro_f1": 0.8055130523273719,
+  "macro_f1_delta_vs_0_50": 0.004714153682594979,
+  "warning": "Selection optimizes agreement with automatically generated pseudo-labels, not manually verified ground-truth binarization quality."
+}
