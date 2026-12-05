@@ -139,6 +139,53 @@ def predict_textline(image, model, device, threshold=0.5):
     return Image.fromarray(binary, mode="L")
 
 
+
+def extract_textline_boxes(mask, min_row_pixels=None, row_gap=3):
+    """
+    Extract approximate text-line bounding boxes from a binary mask.
+
+    White pixels (255) represent predicted text-line regions.
+    Returns boxes as [x_min, y_min, x_max, y_max], with exclusive
+    maximum coordinates.
+    """
+    binary = np.asarray(mask.convert("L")) >= 128
+    height, width = binary.shape
+
+    if min_row_pixels is None:
+        min_row_pixels = max(2, int(width * 0.001))
+
+    row_counts = binary.sum(axis=1)
+    active_rows = np.flatnonzero(row_counts >= min_row_pixels)
+
+    if active_rows.size == 0:
+        return []
+
+    groups = []
+    start = previous = int(active_rows[0])
+
+    for row_value in active_rows[1:]:
+        row = int(row_value)
+        if row - previous > row_gap + 1:
+            groups.append((start, previous))
+            start = row
+        previous = row
+
+    groups.append((start, previous))
+
+    boxes = []
+    for y_min, y_max in groups:
+        region = binary[y_min:y_max + 1, :]
+        columns = np.flatnonzero(region.any(axis=0))
+
+        if columns.size == 0:
+            continue
+
+        x_min = int(columns[0])
+        x_max = int(columns[-1]) + 1
+        boxes.append([x_min, int(y_min), x_max, int(y_max) + 1])
+
+    return boxes
+
 def gaussian_local_threshold(image, radius=15, offset=15):
     """
     Classical local-threshold reference using a Gaussian-blurred
